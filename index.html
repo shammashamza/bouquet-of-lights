@@ -33,12 +33,15 @@
         width: 100%;
         height: 100%;
         display: block;
-        touch-action: manipulation;
+        touch-action: none;
         cursor: pointer;
       }
 
-      /* Colour dots — no visible words anywhere */
+      /* Colour dots — no visible words anywhere.
+         They fade out (keeping their space, so nothing jumps)
+         while the single-rose scene is showing. */
       .dock {
+        transition: opacity 0.7s ease, visibility 0.7s;
         position: fixed;
         left: 50%;
         transform: translateX(-50%);
@@ -150,6 +153,48 @@
         50% { box-shadow: 0 0 22px -4px var(--accent); }
       }
 
+      body.scene-rose .dock {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      /* Scene toggle — a rose icon beside the replay button.
+         In the rose scene it becomes a little bouquet to go back. */
+      .rose-btn {
+        position: fixed;
+        top: calc(env(safe-area-inset-top, 0px) + 14px);
+        right: 68px;
+        z-index: 4;
+        width: 44px;
+        height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid var(--panel-border);
+        background: var(--panel);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: #ffb3cd;
+        cursor: pointer;
+        transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease,
+          box-shadow 0.4s ease, transform 0.25s ease;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .rose-btn:hover { background: rgba(255, 255, 255, 0.12); border-color: var(--accent); }
+      .rose-btn:active { transform: scale(0.92); }
+      .rose-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .rose-btn svg { width: 21px; height: 21px; }
+      .rose-btn[aria-pressed="true"] {
+        color: #fff7fa;
+        border-color: var(--accent);
+        box-shadow: 0 0 20px -3px var(--accent), inset 0 0 12px -6px var(--accent);
+      }
+      /* A few gentle pulses on first load so the button is found */
+      .rose-btn.invite { animation: music-invite 2.6s ease-in-out 3; }
+
       /* The message — the only visible words on the page */
       .message {
         position: fixed;
@@ -181,8 +226,8 @@
       }
 
       @media (prefers-reduced-motion: reduce) {
-        .palette-btn, .palette-btn .swatch, .replay-btn, .music-btn { transition: none; }
-        .music-btn.invite { animation: none; }
+        .palette-btn, .palette-btn .swatch, .replay-btn, .music-btn, .rose-btn, .dock { transition: none; }
+        .music-btn.invite, .rose-btn.invite { animation: none; }
         .message { animation: none; opacity: 1; }
       }
     </style>
@@ -192,12 +237,22 @@
 
     <h1 class="message">Love you Maaabi... 😮‍💨</h1>
 
-    <button type="button" class="music-btn invite" id="music" aria-label="Play music" aria-pressed="false">
+    <button type="button" class="music-btn" id="music" aria-label="Turn music off" aria-pressed="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M9 18V5l12-2v13" />
         <circle cx="6" cy="18" r="3" />
         <circle cx="18" cy="16" r="3" />
         <line class="slash" x1="3.5" y1="20.5" x2="20.5" y2="3.5" />
+      </svg>
+    </button>
+
+    <button type="button" class="rose-btn invite" id="scene-toggle" aria-label="Show the I love you rose" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3.2c2.9 0 5 2 5 4.7 0 3-2.2 5.1-5 5.1s-5-2.1-5-5.1c0-2.7 2.1-4.7 5-4.7Z" />
+        <path d="M12 5.6c1.5 0 2.6 1 2.6 2.4 0 1.5-1.1 2.6-2.6 2.6s-2.6-1.1-2.6-2.6c0-1.4 1.1-2.4 2.6-2.4Z" />
+        <path d="M12 13v7.6" />
+        <path d="M12 17.4c-2 .2-3.4-.8-4-2.6 1.9-.2 3.3.8 4 2.6Z" />
+        <path d="M12 15.6c2 .2 3.4-.8 4-2.6-1.9-.2-3.3.8-4 2.6Z" />
       </svg>
     </button>
 
@@ -1028,10 +1083,15 @@
            A soft music-box melody over warm pad chords, generated
            live with WebAudio — no audio file. Cmaj7 – Am7 – Fmaj7 – G6,
            one bar each, arpeggiated in eighth notes, looping.
-           Starts on the first tap (autoplay rules) or via the note
-           button, which also toggles it off. */
+           On by default: playback is attempted as soon as the page
+           loads. Where the browser blocks audible autoplay, the
+           music stays armed (icon showing on) and starts instantly
+           on the first interaction anywhere. The note button
+           toggles it off and back on; an explicit off is respected
+           and never auto-restarts. */
         var musicBtn = document.getElementById("music");
         var audioCtx = null, masterGain = null, musicBus = null;
+        var musicWanted = true; /* default ON */
         var musicPlaying = false, musicStartedOnce = false, musicMuted = false;
         var schedTimer = null, nextStepTime = 0, currentStep = 0;
         var activeSources = [];
@@ -1210,17 +1270,34 @@
         }
 
         function setMusicButton() {
-          musicBtn.setAttribute("aria-pressed", musicPlaying ? "true" : "false");
-          musicBtn.setAttribute("aria-label", musicPlaying ? "Turn music off" : "Play music");
+          /* The icon shows the wanted state: on/armed by default,
+             even while the browser still blocks audible autoplay. */
+          musicBtn.setAttribute("aria-pressed", musicWanted ? "true" : "false");
+          musicBtn.setAttribute("aria-label", musicWanted ? "Turn music off" : "Play music");
           if (musicStartedOnce) musicBtn.classList.remove("invite");
         }
 
+        function resumeAudio() {
+          if (audioCtx && audioCtx.state === "suspended") {
+            try {
+              var p = audioCtx.resume();
+              if (p && p.catch) p.catch(function () { /* still blocked; stay armed */ });
+            } catch (err) { /* stay armed */ }
+          }
+        }
+
         function startMusic() {
-          if (musicPlaying) return;
+          musicWanted = true;
+          if (musicPlaying) {
+            resumeAudio();
+            setMusicButton();
+            return;
+          }
           try {
-            if (!audioCtx && !initAudio()) return;
-            if (audioCtx.state === "suspended") audioCtx.resume();
+            if (!audioCtx && !initAudio()) { setMusicButton(); return; }
+            resumeAudio();
           } catch (err) {
+            setMusicButton();
             return;
           }
           musicPlaying = true;
@@ -1238,7 +1315,8 @@
         }
 
         function stopMusic() {
-          if (!musicPlaying) return;
+          musicWanted = false;
+          if (!musicPlaying) { setMusicButton(); return; }
           musicPlaying = false;
           musicMuted = true;
           if (schedTimer) { clearInterval(schedTimer); schedTimer = null; }
@@ -1259,32 +1337,129 @@
           setMusicButton();
         }
 
-        /* First tap anywhere starts the music, unless it was toggled off */
+        /* Music is on by default. If autoplay was blocked, the very
+           first interaction of any kind, anywhere, starts it — no
+           need to find the music button. Once the user turns it
+           off, musicWanted is false and nothing auto-restarts it. */
         function maybeAutoStartMusic() {
-          if (!musicStartedOnce && !musicMuted && !musicPlaying) startMusic();
+          if (!musicWanted) return;
+          if (!musicPlaying) startMusic();
+          else resumeAudio();
         }
 
         musicBtn.addEventListener("click", function () {
-          if (musicPlaying) stopMusic(); else startMusic();
+          if (musicWanted) stopMusic(); else startMusic();
+        });
+
+        ["pointerdown", "touchstart", "click", "keydown"].forEach(function (type) {
+          document.addEventListener(type, maybeAutoStartMusic, { passive: true });
         });
 
         document.addEventListener("visibilitychange", function () {
-          if (!audioCtx || !musicPlaying) return;
-          if (document.hidden) audioCtx.suspend();
-          else audioCtx.resume();
+          if (!audioCtx || !musicWanted) return;
+          if (document.hidden) {
+            if (audioCtx.state === "running") audioCtx.suspend();
+          } else {
+            resumeAudio();
+          }
         });
 
-        /* ---------------- Pointer ---------------- */
+        /* Attempt to play immediately on load. If the browser
+           blocks it, the context stays suspended with the scheduler
+           armed, and the first interaction resumes it instantly. */
+        setMusicButton();
+        startMusic();
+
+        /* ---------------- Pointer ----------------
+           Tap: sparkle burst (and first tap starts the music).
+           In the rose scene: press-and-hold zooms into the heart
+           of the rose, release zooms back out; pinch and scroll
+           zoom too, and a double-tap latches the zoom on or off. */
         var pointer = { x: -9999, y: -9999, glow: 0, active: false };
+        var activePointers = {};
+        var pinching = false, pinchStartDist = 0, pinchStartZoom = 1;
+        var holdCandidate = false, holdZooming = false, holdStartClock = 0;
+        var downX = 0, downY = 0, downClock = 0, downMoved = false;
+        var suppressTap = false;
+        var lastTapClock = -10, lastTapX = 0, lastTapY = 0;
+
+        function pointerCount() { return Object.keys(activePointers).length; }
+        function pinchDist() {
+          var pts = Object.keys(activePointers).map(function (k) { return activePointers[k]; });
+          if (pts.length < 2) return 0;
+          return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        }
+
         canvas.addEventListener("pointermove", function (e) {
           pointer.x = e.clientX; pointer.y = e.clientY; pointer.active = true;
+          if (activePointers[e.pointerId]) {
+            activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+          }
+          if (Math.hypot(e.clientX - downX, e.clientY - downY) > 16) downMoved = true;
+          if (pinching && pointerCount() >= 2 && pinchStartDist > 0) {
+            zoomTarget = Math.max(1, Math.min(3.4,
+              pinchStartZoom * pinchDist() / pinchStartDist));
+            zoomLatched = zoomTarget > 1.05;
+          }
         });
         canvas.addEventListener("pointerleave", function () { pointer.active = false; });
         canvas.addEventListener("pointerdown", function (e) {
           pointer.x = e.clientX; pointer.y = e.clientY; pointer.active = true;
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* not critical */ }
+          activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
           maybeAutoStartMusic();
-          spawnBurst(e.clientX, e.clientY, 80);
+          if (pointerCount() === 1) {
+            downX = e.clientX; downY = e.clientY;
+            downClock = clock; downMoved = false;
+            holdCandidate = sceneName === "rose";
+            holdZooming = false;
+            holdStartClock = clock;
+            spawnBurst(e.clientX, e.clientY, 80);
+          } else if (pointerCount() === 2 && sceneName === "rose") {
+            pinching = true;
+            suppressTap = true;
+            holdCandidate = false;
+            holdZooming = false;
+            pinchStartDist = pinchDist();
+            pinchStartZoom = zoomTarget;
+          }
         });
+        function endPointer(e) {
+          var wasPinching = pinching;
+          delete activePointers[e.pointerId];
+          if (pointerCount() < 2) pinching = false;
+          if (pointerCount() > 0) return;
+          pointer.active = false;
+          if (sceneName === "rose" && !wasPinching && !suppressTap) {
+            var quickTap = clock - downClock < 0.35 && !downMoved;
+            if (quickTap) {
+              if (clock - lastTapClock < 0.38 &&
+                  Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 60) {
+                /* Double-tap: latch the zoom on, or let it go */
+                zoomLatched = !zoomLatched;
+                zoomTarget = zoomLatched ? 2.7 : 1;
+                lastTapClock = -10;
+              } else {
+                lastTapClock = clock;
+                lastTapX = e.clientX; lastTapY = e.clientY;
+              }
+            } else if (holdZooming && !zoomLatched) {
+              zoomTarget = 1;
+            }
+          }
+          holdCandidate = false;
+          holdZooming = false;
+          suppressTap = false;
+        }
+        canvas.addEventListener("pointerup", endPointer);
+        canvas.addEventListener("pointercancel", endPointer);
+        canvas.addEventListener("wheel", function (e) {
+          if (sceneName !== "rose") return;
+          e.preventDefault();
+          zoomTarget = Math.max(1, Math.min(3.4,
+            zoomTarget * Math.exp(-e.deltaY * 0.0016)));
+          zoomLatched = zoomTarget > 1.05;
+        }, { passive: false });
 
         function spawnBurst(x, y, n) {
           var stops = PALETTES[currentName].stops;
@@ -1336,7 +1511,14 @@
         });
         document.getElementById("replay").addEventListener("click", function () {
           maybeAutoStartMusic();
-          scatter();
+          if (sceneName === "rose") {
+            roseIntroStart = clock;
+            zoom = 1;
+            zoomTarget = 1;
+            zoomLatched = false;
+          } else {
+            scatter();
+          }
         });
 
         /* ---------------- Drawing the bouquet ---------------- */
@@ -1498,6 +1680,413 @@
           void scale;
         }
 
+        /* ---------------- The I-love-you rose (second scene) ----------------
+           One glowing pink rose whose petals, leaves and stem are
+           written out in tiny "I love you" phrases in many languages
+           and scripts. Local units: bloom centre (0,0), radius 1,
+           stem running down to y = 2. Hold / pinch / scroll zooms
+           into the heart of the rose, where the phrases turn
+           readable and swirl like a tunnel. */
+        var sceneName = "bouquet";
+        var sceneMix = 0;      /* 0 = bouquet, 1 = rose */
+        var sceneTarget = 0;
+        var roseIntroStart = -10;
+        var zoom = 1, zoomTarget = 1, zoomLatched = false;
+
+        var LOVE_PHRASES = [
+          "I love you", "Je t'aime", "Te amo", "Ich liebe dich", "Ti amo",
+          "Eu te amo", "أحبك", "Я тебя люблю", "愛してる", "사랑해",
+          "我爱你", "तुमसे प्यार है", "ഞാൻ നിന്നെ സ്നേഹിക്കുന്നു",
+          "நான் உன்னை காதலிக்கிறேன்", "مجھے تم سے محبت ہے",
+          "আমি তোমাকে ভালোবাসি", "నేను నిన్ను ప్రేమిస్తున్నాను",
+          "ನಾನು ನಿನ್ನನ್ನು ಪ್ರೀತಿಸುತ್ತೇನೆ", "मी तुझ्यावर प्रेम करतो",
+          "ਮੈਂ ਤੈਨੂੰ ਪਿਆਰ ਕਰਦਾ ਹਾਂ", "હું તને પ્રેમ કરું છું",
+          "ฉันรักคุณ", "Tôi yêu bạn", "Aku cinta kamu", "Seni seviyorum",
+          "دوستت دارم", "אני אוהב אותך", "Σ' αγαπώ", "Ik hou van je",
+          "Jag älskar dig", "Jeg elsker deg", "Jeg elsker dig",
+          "Rakastan sinua", "Kocham cię", "Miluji tě", "Ľúbim ťa",
+          "Szeretlek", "Te iubesc", "Обичам те", "Я тебе кохаю",
+          "Волим те", "Volim te", "Nakupenda", "እወድሻለሁ", "მიყვარხარ",
+          "Ես քեզ սիրում եմ", "Səni sevirəm", "Мен сені сүйемін",
+          "Men seni sevaman", "म तिमीलाई माया गर्छु", "මම ඔයාට ආදරෙයි",
+          "ខ្ញុំស្រលាញ់អ្នក", "ຂ້ອຍຮັກເຈົ້າ", "မင်းကိုချစ်တယ်",
+          "Би чамд хайртай", "Is breá liom tú", "Rwy'n dy garu di",
+          "Ég elska þig", "Ma armastan sind", "Es tevi mīlu",
+          "Aš tave myliu", "Të dua", "Те сакам", "Mahal kita",
+          "Saya cinta awak", "Ina son ka", "Mo nifẹ rẹ", "Ngiyakuthanda",
+          "Ndiyakuthanda", "Waan ku jeclahay", "زه تا سره مینه لرم",
+          "Ez ji te hez dikim", "A hụrụ m gị n'anya"
+        ];
+
+        var roseItems = [];    /* phrases forming petals / leaves / stem */
+        var orbitItems = [];   /* faint phrases swirling around the bloom */
+        var roseStars = [];
+        var roseBase = null, roseGlowSprite = null;
+        var ROSE_LEAVES = [
+          { ox: 0.03, oy: 0.92, cx: -0.55, cy: 0.58, tx: -1.1, ty: 0.76, w: 0.3 },
+          { ox: -0.03, oy: 1.32, cx: 0.58, cy: 0.98, tx: 1.14, ty: 1.16, w: 0.32 },
+          { ox: 0.02, oy: 1.64, cx: -0.48, cy: 1.42, tx: -0.94, ty: 1.52, w: 0.26 }
+        ];
+
+        (function buildRose() {
+          var pink = PALETTES.pink.stops;
+          roseBase = paintRose(pink, 909);
+          roseGlowSprite = paintGlow(pink);
+
+          var mc = makeCanvas(8, 8).getContext("2d");
+          mc.font = '100px "Segoe UI", system-ui, -apple-system, sans-serif';
+          var widths = LOVE_PHRASES.map(function (p) {
+            return mc.measureText(p).width / 100;
+          });
+          var rand = rng(143143);
+          var order = LOVE_PHRASES.map(function (_, i) { return i; });
+          for (var i = order.length - 1; i > 0; i--) {
+            var j = (rand() * (i + 1)) | 0;
+            var tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+          }
+          var cursor = 0;
+          function nextPhrase(maxW, font) {
+            for (var t = 0; t < order.length; t++) {
+              var idx = order[cursor % order.length];
+              cursor++;
+              if (widths[idx] * font <= maxW) return idx;
+            }
+            return order[cursor++ % order.length];
+          }
+          function petalCol(t) {
+            return rgba(mix(sample(pink, 0.42 + 0.52 * t), [255, 255, 255], 0.16 + 0.26 * t), 1);
+          }
+          function greenCol(t) {
+            return rgba(mix([26, 116, 54], [158, 238, 156], 0.2 + 0.65 * t), 1);
+          }
+
+          /* Petals: scalloped rings of phrases, deep heart to pale rim */
+          for (var ring = 0; ring < 11; ring++) {
+            var t = ring / 10;
+            var rBase = 0.15 + ring * 0.082;
+            var font = 0.036 + ring * 0.0024;
+            var maxW = ring < 3 ? 0.3 : ring < 6 ? 0.42 : 0.56;
+            var petals = 5 + Math.round(t * 3);
+            var amp = 0.045 + 0.055 * t;
+            var phase = rand() * Math.PI * 2;
+            var theta = rand() * Math.PI * 2;
+            var end = theta + Math.PI * 2;
+            while (theta < end) {
+              var idx = nextPhrase(maxW, font);
+              var w = widths[idx] * font;
+              var dTheta = (w + 0.045) / rBase;
+              var mid = theta + dTheta / 2;
+              if (mid > end) break;
+              var r = rBase * (1 + amp * Math.sin(petals * mid + phase) +
+                0.025 * Math.sin(3 * mid + phase * 2));
+              roseItems.push({
+                x: Math.cos(mid) * r, y: Math.sin(mid) * r * 0.97,
+                a: mid + Math.PI / 2, f: font, txt: LOVE_PHRASES[idx],
+                col: petalCol(t), reveal: 0.08 + 0.72 * t, green: false,
+                phase: rand() * Math.PI * 2, tw: 0.6 + rand() * 1.7
+              });
+              theta += dTheta;
+            }
+          }
+
+          /* The rolled heart: a tightening spiral of small phrases */
+          var sTheta = 0.6, sEnd = 0.6 + Math.PI * 3.4;
+          while (sTheta < sEnd) {
+            var sr = 0.025 + 0.016 * (sTheta - 0.6);
+            var sIdx = nextPhrase(0.26, 0.034);
+            var sw = widths[sIdx] * 0.034;
+            var sMid = sTheta + (sw + 0.03) / Math.max(sr, 0.09) / 2;
+            roseItems.push({
+              x: Math.cos(sMid) * sr, y: Math.sin(sMid) * sr * 0.97,
+              a: sMid + Math.PI / 2, f: 0.034, txt: LOVE_PHRASES[sIdx],
+              col: petalCol(0.12), reveal: 0.02, green: false,
+              phase: rand() * Math.PI * 2, tw: 0.6 + rand() * 1.7
+            });
+            sTheta += (sw + 0.03) / Math.max(sr, 0.09);
+          }
+
+          /* Sepals: a green arc of phrases cupping the bloom */
+          var aTheta = Math.PI * 0.18;
+          while (aTheta < Math.PI * 0.82) {
+            var aIdx = nextPhrase(0.4, 0.046);
+            var aw = widths[aIdx] * 0.046;
+            var aMid = aTheta + aw / 2;
+            roseItems.push({
+              x: Math.cos(aMid) * 1.0, y: Math.sin(aMid) * 0.99 + 0.04,
+              a: aMid - Math.PI / 2, f: 0.046, txt: LOVE_PHRASES[aIdx],
+              col: greenCol(0.35), reveal: 0.3, green: true,
+              phase: rand() * Math.PI * 2, tw: 0.6 + rand() * 1.7
+            });
+            aTheta += aw + 0.05;
+          }
+
+          /* Leaves: rows of green phrases along each leaf */
+          ROSE_LEAVES.forEach(function (leaf) {
+            [-0.58, 0, 0.58].forEach(function (row) {
+              var u = 0.05 + rand() * 0.04;
+              while (u < 0.93) {
+                var lIdx = nextPhrase(0.42, 0.047);
+                var lw = widths[lIdx] * 0.047;
+                var du = (lw + 0.04) / 1.18;
+                var umid = u + du / 2;
+                if (umid > 0.96) break;
+                var p = quadPoint(leaf, umid);
+                var tan = quadTangent(leaf, umid);
+                var tLen = Math.hypot(tan[0], tan[1]) || 1;
+                var profile = Math.pow(Math.sin(Math.PI * Math.min(1, umid * 1.03)), 0.75);
+                var off = row * leaf.w * 0.5 * profile;
+                var ang = Math.atan2(tan[1], tan[0]);
+                if (Math.cos(ang) < 0) ang += Math.PI;
+                roseItems.push({
+                  x: p[0] + (-tan[1] / tLen) * off,
+                  y: p[1] + (tan[0] / tLen) * off,
+                  a: ang, f: 0.047, txt: LOVE_PHRASES[lIdx],
+                  col: greenCol(umid), reveal: 0.35 + 0.4 * umid, green: true,
+                  phase: rand() * Math.PI * 2, tw: 0.6 + rand() * 1.7
+                });
+                u += du;
+              }
+            });
+          });
+
+          /* Stem: phrases written up the stalk */
+          var sy = 0.6, flip = 1;
+          while (sy < 1.96) {
+            var stIdx = nextPhrase(0.42, 0.05);
+            var stw = widths[stIdx] * 0.05;
+            var yMid = sy + stw / 2;
+            roseItems.push({
+              x: 0.055 * Math.sin(yMid * 2.1) + flip * 0.032, y: yMid,
+              a: -Math.PI / 2 + 0.07 * Math.cos(yMid * 2.1), f: 0.05,
+              txt: LOVE_PHRASES[stIdx], col: greenCol(0.3 + 0.4 * (yMid / 2)),
+              reveal: 0.25 + 0.45 * (yMid / 2), green: true,
+              phase: rand() * Math.PI * 2, tw: 0.6 + rand() * 1.7
+            });
+            flip = -flip;
+            sy += stw + 0.055;
+          }
+
+          /* Orbiting phrases that swirl faster as you zoom in */
+          for (var o = 0; o < 26; o++) {
+            var oIdx = nextPhrase(0.45, 0.05);
+            orbitItems.push({
+              a: rand() * Math.PI * 2, r: 1.2 + rand() * 0.55,
+              f: 0.04 + rand() * 0.016, txt: LOVE_PHRASES[oIdx],
+              col: petalCol(0.75 + rand() * 0.25),
+              phase: rand() * Math.PI * 2, speed: 0.7 + rand() * 0.7
+            });
+          }
+
+          /* Starfield */
+          for (var s = 0; s < 240; s++) {
+            roseStars.push({
+              x: rand(), y: rand(), r: 0.5 + rand() * 1.5,
+              phase: rand() * Math.PI * 2, tw: 0.5 + rand() * 2.4,
+              gold: rand() < 0.18, star: rand() < 0.07
+            });
+          }
+        })();
+
+        function quadPoint(leaf, u) {
+          var v = 1 - u;
+          return [
+            v * v * leaf.ox + 2 * v * u * leaf.cx + u * u * leaf.tx,
+            v * v * leaf.oy + 2 * v * u * leaf.cy + u * u * leaf.ty
+          ];
+        }
+        function quadTangent(leaf, u) {
+          return [
+            2 * (1 - u) * (leaf.cx - leaf.ox) + 2 * u * (leaf.tx - leaf.cx),
+            2 * (1 - u) * (leaf.cy - leaf.oy) + 2 * u * (leaf.ty - leaf.cy)
+          ];
+        }
+
+        function roseLayout() {
+          var topSpace = 70, bottomSpace = 188;
+          var avail = Math.max(200, H - topSpace - bottomSpace);
+          var R = Math.min(W * 0.42, avail / 2.95, 290);
+          var cy = topSpace + R + Math.max(0, (avail - 2.95 * R) / 2);
+          return { cx: W / 2, cy: cy, R: R };
+        }
+
+        function drawRoseScene(alpha) {
+          if (alpha <= 0.003) return;
+          var lay = roseLayout();
+          var intro = reduced ? 1 : clamp01((clock - roseIntroStart) / 1.7);
+          var introEase = easeOutCubic(intro);
+          var zoomK = clamp01((zoom - 1) / 2.2);
+          var centerY = lay.cy + (H * 0.42 - lay.cy) * zoomK;
+          var swayX = reduced ? 0 : Math.sin(clock * 0.55) * lay.R * 0.02;
+
+          ctx.save();
+          /* Deep-space backdrop */
+          ctx.globalAlpha = alpha;
+          var bg = ctx.createRadialGradient(lay.cx, lay.cy, 0, lay.cx, lay.cy, Math.max(W, H) * 0.78);
+          bg.addColorStop(0, "rgba(30,9,36,0.98)");
+          bg.addColorStop(0.55, "rgba(11,5,21,0.98)");
+          bg.addColorStop(1, "rgba(2,1,8,0.99)");
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, W, H);
+
+          /* Stars, drifting outward a little as you zoom (parallax) */
+          ctx.globalCompositeOperation = "lighter";
+          var par = 1 + zoomK * 0.28;
+          roseStars.forEach(function (st) {
+            var sx = lay.cx + (st.x * W - lay.cx) * par;
+            var sy2 = centerY + (st.y * H - centerY) * par;
+            var tw = reduced ? 0.65 : 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(clock * st.tw + st.phase), 2);
+            ctx.fillStyle = st.gold
+              ? "rgba(255,217,140," + (0.85 * tw * alpha) + ")"
+              : "rgba(235,240,255," + (0.9 * tw * alpha) + ")";
+            ctx.beginPath();
+            ctx.arc(sx, sy2, st.r, 0, Math.PI * 2);
+            ctx.fill();
+            if (st.star) {
+              var len = st.r * 5 * tw;
+              ctx.strokeStyle = "rgba(255,240,248," + (0.45 * tw * alpha) + ")";
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(sx - len, sy2); ctx.lineTo(sx + len, sy2);
+              ctx.moveTo(sx, sy2 - len); ctx.lineTo(sx, sy2 + len);
+              ctx.stroke();
+            }
+          });
+
+          /* Halo behind the bloom */
+          ctx.globalAlpha = alpha * (0.5 + 0.35 * introEase);
+          var gr = lay.R * 2.45 * (0.7 + 0.3 * zoom);
+          ctx.drawImage(roseGlowSprite, lay.cx + swayX - gr, centerY - gr, gr * 2, gr * 2);
+          ctx.globalCompositeOperation = "source-over";
+
+          /* Into rose-local space */
+          ctx.translate(lay.cx + swayX, centerY);
+          ctx.rotate((reduced ? 0 : Math.sin(clock * 0.45) * 0.016) + zoomK * 0.34);
+          var grow = 0.55 + 0.45 * easeOutBack(intro);
+          ctx.scale(lay.R * zoom * grow, lay.R * zoom * grow);
+
+          /* Stem and leaf bodies under the writing */
+          ctx.globalAlpha = alpha * introEase;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(0, 0.5);
+          ctx.quadraticCurveTo(0.09, 1.3, 0, 2.02);
+          ctx.strokeStyle = "rgba(30,96,48,0.65)";
+          ctx.lineWidth = 0.06;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-0.012, 0.5);
+          ctx.quadraticCurveTo(0.078, 1.3, -0.012, 2.02);
+          ctx.strokeStyle = "rgba(150,235,160,0.4)";
+          ctx.lineWidth = 0.02;
+          ctx.stroke();
+          ROSE_LEAVES.forEach(function (leaf) {
+            var mid = quadPoint(leaf, 0.5);
+            var tan = quadTangent(leaf, 0.5);
+            var tLen = Math.hypot(tan[0], tan[1]) || 1;
+            var nx = -tan[1] / tLen, ny = tan[0] / tLen;
+            var hw = leaf.w * 0.62;
+            ctx.beginPath();
+            ctx.moveTo(leaf.ox, leaf.oy);
+            ctx.quadraticCurveTo(mid[0] + nx * hw, mid[1] + ny * hw, leaf.tx, leaf.ty);
+            ctx.quadraticCurveTo(mid[0] - nx * hw, mid[1] - ny * hw, leaf.ox, leaf.oy);
+            var lg = ctx.createLinearGradient(leaf.ox, leaf.oy, leaf.tx, leaf.ty);
+            lg.addColorStop(0, "rgba(16,72,34,0.55)");
+            lg.addColorStop(1, "rgba(46,150,74,0.42)");
+            ctx.fillStyle = lg;
+            ctx.fill();
+            ctx.strokeStyle = "rgba(150,235,160,0.35)";
+            ctx.lineWidth = 0.012;
+            ctx.stroke();
+          });
+
+          /* A soft painted bloom beneath the words, so the rose
+             glows as one flower from afar */
+          ctx.globalAlpha = alpha * intro * 0.5;
+          ctx.drawImage(roseBase, -1.04, -1.04, 2.08, 2.08);
+
+          /* The writing itself */
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          for (var i = 0; i < roseItems.length; i++) {
+            var it = roseItems[i];
+            var rev = clamp01((intro * 1.32 - it.reveal) / 0.28);
+            if (rev <= 0) continue;
+            var unfold = easeOutCubic(clamp01((intro - it.reveal * 0.5) / 0.55));
+            var expand = it.green ? 0.82 + 0.18 * unfold : 0.42 + 0.58 * unfold;
+            var tw2 = reduced ? 0.85 : 0.72 + 0.28 * Math.sin(clock * it.tw + it.phase);
+            ctx.save();
+            ctx.translate(it.x * expand, it.y * (it.green ? 1 : expand));
+            ctx.rotate(it.a);
+            ctx.globalAlpha = alpha * rev * tw2;
+            ctx.font = '600 ' + it.f + 'px "Segoe UI", system-ui, -apple-system, sans-serif';
+            ctx.fillStyle = it.col;
+            ctx.fillText(it.txt, 0, 0);
+            ctx.restore();
+          }
+
+          /* Orbiting phrases — the tunnel walls when zoomed in */
+          var orbitAlpha = alpha * introEase * (0.1 + 0.5 * zoomK);
+          if (orbitAlpha > 0.01) {
+            var spin = reduced ? 0 : clock * (0.045 + 0.16 * zoomK);
+            orbitItems.forEach(function (ob) {
+              var ang = ob.a + spin * ob.speed;
+              ctx.save();
+              ctx.translate(Math.cos(ang) * ob.r, Math.sin(ang) * ob.r * 0.97);
+              ctx.rotate(ang + Math.PI / 2);
+              ctx.globalAlpha = orbitAlpha * (0.6 + 0.4 * Math.sin(clock * 1.3 + ob.phase));
+              ctx.font = '600 ' + ob.f + 'px "Segoe UI", system-ui, -apple-system, sans-serif';
+              ctx.fillStyle = ob.col;
+              ctx.fillText(ob.txt, 0, 0);
+              ctx.restore();
+            });
+          }
+          ctx.restore();
+        }
+
+        /* ---------------- Scene switching ---------------- */
+        var ROSE_ICON =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M12 3.2c2.9 0 5 2 5 4.7 0 3-2.2 5.1-5 5.1s-5-2.1-5-5.1c0-2.7 2.1-4.7 5-4.7Z" />' +
+          '<path d="M12 5.6c1.5 0 2.6 1 2.6 2.4 0 1.5-1.1 2.6-2.6 2.6s-2.6-1.1-2.6-2.6c0-1.4 1.1-2.4 2.6-2.4Z" />' +
+          '<path d="M12 13v7.6" />' +
+          '<path d="M12 17.4c-2 .2-3.4-.8-4-2.6 1.9-.2 3.3.8 4 2.6Z" />' +
+          '<path d="M12 15.6c2 .2 3.4-.8 4-2.6-1.9-.2-3.3.8-4 2.6Z" /></svg>';
+        var BOUQUET_ICON =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<circle cx="7" cy="7.2" r="2.6" /><circle cx="12" cy="5.6" r="2.8" /><circle cx="17" cy="7.2" r="2.6" />' +
+          '<path d="M5.5 11.8 12 20.4l6.5-8.6" /><path d="M5.5 11.8h13" /></svg>';
+        var sceneBtn = document.getElementById("scene-toggle");
+
+        function setScene(name) {
+          if (name === sceneName) return;
+          sceneName = name;
+          var isRose = name === "rose";
+          sceneTarget = isRose ? 1 : 0;
+          document.body.classList.toggle("scene-rose", isRose);
+          sceneBtn.innerHTML = isRose ? BOUQUET_ICON : ROSE_ICON;
+          sceneBtn.setAttribute("aria-pressed", isRose ? "true" : "false");
+          sceneBtn.setAttribute("aria-label",
+            isRose ? "Back to the bouquet" : "Show the I love you rose");
+          sceneBtn.classList.remove("invite");
+          var dock = document.querySelector(".dock");
+          if (dock && "inert" in dock) dock.inert = isRose;
+          canvas.setAttribute("aria-label", isRose
+            ? "A glowing rose written in the words I love you in many languages"
+            : "A glowing bouquet of ten roses with gold leaves, wrapping paper and a white bow");
+          zoomTarget = 1;
+          zoomLatched = false;
+          if (isRose) {
+            zoom = 1;
+            roseIntroStart = clock;
+            var lay = roseLayout();
+            spawnBurst(lay.cx, lay.cy, 70);
+          }
+        }
+        sceneBtn.addEventListener("click", function () {
+          maybeAutoStartMusic();
+          setScene(sceneName === "rose" ? "bouquet" : "rose");
+        });
+
         /* ---------------- Frame ---------------- */
         var lastTs = null;
         function frame(ts) {
@@ -1507,11 +2096,25 @@
           lastTs = ts;
           clock += dt;
 
+          /* Scene crossfade + rose zoom easing */
+          if (sceneMix !== sceneTarget) {
+            var dir = sceneTarget > sceneMix ? 1 : -1;
+            sceneMix = clamp01(sceneMix + dir * dt / (reduced ? 0.05 : 0.85));
+          }
+          if (holdCandidate && sceneName === "rose" && !pinching &&
+              clock - holdStartClock > 0.18) {
+            holdZooming = true;
+            zoomTarget = 3.15;
+          }
+          zoom += (zoomTarget - zoom) * (reduced ? 1 : Math.min(1, dt * 3.4));
+          if (Math.abs(zoomTarget - zoom) < 0.001) zoom = zoomTarget;
+
           var stops = mixedStops(clock);
           var accentCol = sample(stops, 0.6);
           var lay = layout();
           var introElapsed = clock - introStart;
 
+          if (sceneMix < 0.995) {
           /* Background */
           var bg = ctx.createRadialGradient(
             lay.cx, lay.cy - lay.scale * 0.7, 0,
@@ -1598,6 +2201,17 @@
           }
           drawParticles(stops, introElapsed, lay.scale);
           ctx.restore();
+          } else {
+            ctx.globalCompositeOperation = "source-over";
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = "#020108";
+            ctx.fillRect(0, 0, W, H);
+          }
+
+          /* The I-love-you rose, crossfading over the bouquet */
+          if (sceneMix > 0.003) {
+            drawRoseScene(sceneMix * sceneMix * (3 - 2 * sceneMix));
+          }
 
           /* Pointer glow */
           pointer.glow += ((pointer.active ? 1 : 0) - pointer.glow) * Math.min(1, dt * 6);
